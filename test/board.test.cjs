@@ -94,6 +94,8 @@ test('快照、版本、历史点和页面统计一致', t => {
     assert.ok(history.replace(/<[^>]+>/g,'')===expected, '下架历史记录与快照不一致');
   }
   assert.equal(site.read('statsAll(GONE).on'), 0);
+  assert.ok(site.read(`Object.keys(SKUS).every(k=>pickFor(k).every(({it})=>
+    !it.gone && it.s>0 && BYID.get(it.id)===it))`), '推荐只能来自有库存的在列记录');
   assert.equal(site.read('shopsData().length'), metrics.shops);
   for (const key of ['plus_yj','grok']) {
     const expected = new Map();
@@ -177,6 +179,50 @@ test('后退到已加载的下架列表仍能找到第二页记录', () => {
   assert.match(site.visit('#/gone/id40'), /下架前库存/);
   assert.ok(site.visit(list,{sku:'gone',shown:60,fold:{},y:0}).includes('#/gone/id40'));
   assert.ok(!site.visit(list,{sku:'all',shown:60,fold:{},y:0}).includes('#/gone/id40'));
+});
+
+test('下架旧库存不能进入推荐，重合 ID 的在列记录仍可正常显示', () => {
+  const row = (id,name,s) => [id,name+' · 质保30天',8,s,'样本店','https://example.invalid/',0,1,[]];
+  const site = board({
+    items:[row('both','在列样本',2),row('out','售罄样本',0),row('unknown','库存未知',-1)],
+    gone:[row('both','同 ID 旧样本',9),row('old','已下架样本',12)],
+    tl:[],cats:[],focus:{key:'gone',label:'失效的关注分类'}
+  }, '#/pick/gone');
+  assert.equal(site.read('pickFor("gone").length'), 0);
+  assert.equal(site.read('pickScore(GONE[0],"plus_yj")'), null);
+  assert.equal(site.read('pickCard({it:GONE[1],tags:[]},1)'), '');
+  assert.equal(site.read('focusCfg().key'), 'grok');
+  site.read('globalThis.localStorage={getItem:()=>"gone"}');
+  assert.equal(site.read('focusCfg().custom'), false);
+  for (const route of ['#/pick', '#/pick/plus_yj', '#/pick/all', '#/', '#/shop/'+encodeURIComponent('样本店')]) {
+    const html = site.visit(route);
+    assert.ok(html.includes(route==='#/'?'class="bcpick"':'class="pcard"'));
+    assert.ok(html.includes('href="#/item/both"'));
+    assert.ok(!html.includes('同 ID 旧样本') && !html.includes('已下架样本'));
+  }
+  assert.equal(site.read('pickFor("plus_yj").length'), 1);
+  assert.ok(site.read('pickFor("plus_yj")[0].it===BYID.get("both")'));
+  assert.match(site.visit('#/gone/both'), /下架前库存 <b>9</);
+  assert.match(site.visit('#/list/gone'), /已下架样本/);
+  assert.doesNotMatch(site.visit('#/pick/not-a-category'), /class="pcard"|class="buy"/);
+  for (const route of ['#/pick/gone', '#/pick/%67one']) {
+    const html = site.visit(route);
+    assert.match(html, /role="status".*下架/);
+    assert.doesNotMatch(html, /class="pcard"|class="buy"|href="#\/gone\/|https:\/\//);
+  }
+});
+
+test('无效推荐地址不会沿用或回退到其他商品，无结果时提供空态', () => {
+  const site = board({items:[],gone:[],tl:[],cats:[]});
+  for (const key of ['missing','constructor','__proto__','gone/extra']) {
+    assert.equal(site.read('pickFor('+JSON.stringify(key)+').length'), 0);
+    assert.match(site.visit('#/pick/'+key), /没找到这个推荐分类/);
+  }
+  assert.match(site.visit('#/pick/%'), /链接格式有误/);
+  assert.match(site.visit('#/pick'), /暂无符合条件的现货推荐/);
+  assert.match(site.visit('#/pick/team'), /暂无符合条件的现货推荐/);
+  assert.match(site.visit('#/missing'), /没找到这个页面/);
+  assert.match(site.visit('#/list/missing'), /没找到这个报价分类/);
 });
 
 test('店铺总览和详情使用同一组分类报价，全部列表仍保留原始记录', () => {

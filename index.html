@@ -346,6 +346,10 @@ const GONE = (DATA.gone || []).map(a => ({id:a[0], n:a[1], p:a[2], s:a[3], sh:a[
 function validPrice(p){
   return Number.isFinite(p) && p >= 0;
 }
+// 下架快照保留的是当时的库存。相同 ID 的在列记录仍按自己的库存判断。
+function inStock(it){
+  return !it.gone && it.s > 0;
+}
 function prepareQuotes(rows, timeline){
   const validPoint = x => Array.isArray(x) && Number.isInteger(x[0]) &&
     x[0] >= 0 && x[0] < timeline.length && validPrice(x[1]);
@@ -370,7 +374,7 @@ function indexQuotes(items, gone){
     if(!byName.has(it.n)) byName.set(it.n, []);
     byName.get(it.n).push(it);
     shops.add(it.sh);
-    if(it.s > 0) on++;
+    if(inStock(it)) on++;
   }
   // 同一 ID 在两份快照中可能对应不同的名称、价格和历史。
   const goneById = new Map(gone.map(it => [it.id, it]));
@@ -391,6 +395,7 @@ function lowOf(it){
   return low;
 }
 function byStockPrice(a,b){
+  // 下架列表也沿用快照当时的排序，不改变其历史库存。
   return (b.s>0)-(a.s>0) || a.p-b.p || (b.s ?? -1)-(a.s ?? -1);
 }
 function statsAll(list){
@@ -398,7 +403,7 @@ function statsAll(list){
   let cheapest = null;
   for(const it of list){
     shops.add(it.sh);
-    if(it.gone || !(it.s > 0) || !validPrice(it.p)) continue;
+    if(!inStock(it) || !validPrice(it.p)) continue;
     available.add(it.sh);
     prices.push(it.p);
     if(!cheapest || it.p < cheapest.p) cheapest = it;
@@ -472,6 +477,14 @@ var SKUS = {
 };
 var NAVKEYS=['plus_yj','plus_wj','gptpro','team','gemini','grok','claude','jiema','wool','low','new','gone','all'];
 
+function hasSku(key){
+  return typeof key==='string' && Object.prototype.hasOwnProperty.call(SKUS,key);
+}
+// 推荐页、首页关注卡和店铺共用。保留未列在推荐页签中的在售分类旧链接。
+function canPick(key){
+  return hasSku(key) && key!=='gone';
+}
+
 var S={sku:'plus_yj',shown:30,fold:{}};
 
 /* ── 同店低价折叠：同一家店的多条「零元 / ≤¥1 超低价」商品折成一行，点「展开」看明细 ── */
@@ -504,7 +517,7 @@ function foldGain(list){
 }
 function foldSum(g){
   var on=0, st=0, mn=g.items[0].p, mx=g.items[0].p;
-  g.items.forEach(function(i){ if(!i.gone && i.s>0){ on++; st+=i.s; } if(i.p<mn) mn=i.p; if(i.p>mx) mx=i.p; });
+  g.items.forEach(function(i){ if(inStock(i)){ on++; st+=i.s; } if(i.p<mn) mn=i.p; if(i.p>mx) mx=i.p; });
   var state=g.items[0].gone?'已下架':on?'有货':g.items.some(i=>i.s==null)?'库存未知':'售罄';
   return {on:on, st:st, mn:mn, mx:mx, state:state};
 }
@@ -575,10 +588,10 @@ function chart(h){
 function stockLabel(i){
   if(i.gone) return '已下架';
   if(i.s==null) return '库存未知';
-  return i.s>0 ? '有货' : '售罄';
+  return inStock(i) ? '有货' : '售罄';
 }
 function sameQuotes(i){
-  const group=(NAMEG.get(i.n)||[]).filter(x=>x.s>0);
+  const group=(NAMEG.get(i.n)||[]).filter(inStock);
   if(group.length<2) return '';
   const st=statsAll(group);
   const others=st.shops-Number(group.some(x=>x.sh===i.sh));
@@ -621,7 +634,7 @@ function quoteList(list){
       cards.push(mFoldHead(entry.g));
     }else{
       const i=entry.it || entry;
-      const view={on:!i.gone && i.s>0, pl:plat(i.id), lo:lowOf(i), same:sameQuotes(i), href:itemHref(i)};
+      const view={on:inStock(i), pl:plat(i.id), lo:lowOf(i), same:sameQuotes(i), href:itemHref(i)};
       rows.push(quoteRow(i, view));
       cards.push(mRow(i, view));
     }
@@ -673,7 +686,7 @@ function analysisHtml(key){
   var lo=sv[0], hi=sv[n-1], cur=vals[n-1], first=vals[0];
   var diff=Math.round((cur-first)*100)/100;
   var chg = diff<0 ? ('<b class="dn">↓ ¥'+fmt(Math.abs(diff))+'</b>') : (diff>0 ? ('<b class="up">↑ ¥'+fmt(diff)+'</b>') : '<b>持平</b>');
-  var lst=(SKUS[key]&&SKUS[key].pick)?skuList(key).filter(function(i){return i.s>0;}):[];
+  var lst=hasSku(key)?skuList(key).filter(inStock):[];
   var m={}; lst.forEach(function(i){ var pl=plat(i.id)[1]; if(!m[pl]) m[pl]={}; m[pl][i.sh]=1; });
   var src=Object.keys(m).map(function(k){return k+' '+Object.keys(m[k]).length+' 家';}).join(' · ');
   var kwdef=[["UPI","upi"],["GoPay","gopay"],["印度","印度"],["美区","美区"],["日抛","日抛"],["2FA","2fa"]];
@@ -694,7 +707,7 @@ function analysisHtml(key){
   '</div>';
 }
 function renderSku(key){
-  if(!Object.prototype.hasOwnProperty.call(SKUS,key)) key='plus_yj';
+  if(!hasSku(key)) return renderMissing('没找到这个报价分类');
   S.sku=key;
   var d=SKUS[key];
   var list=skuList(key).slice().sort(d.sort);
@@ -768,7 +781,7 @@ function renderItem(id, goneOnly=false){
   var bs=badge(it).map(function(x){return '<span class="badge">'+esc(x)+'</span>';}).join('');
   var hist=(it.h||[]).map(function(x){ return '<tr><td>'+esc(TL[x[0]])+'</td><td style="font-weight:700">¥'+fmt(x[1])+'</td></tr>'; }).join('');
   var vs = it.p<=lo ? '<span style="color:#0f7a5a;font-weight:600">已到历史最低</span>' : ('比历史最低高 ¥'+fmt(it.p-lo));
-  var same=(NAMEG.get(it.n)||[]).filter(function(x){return x.id!==it.id && x.s>0;}).sort(function(a,b){return a.p-b.p;});
+  var same=(NAMEG.get(it.n)||[]).filter(function(x){return x.id!==it.id && inStock(x);}).sort(function(a,b){return a.p-b.p;});
   var sameTbl = same.length ? '<div class="sec2">同款其他报价（'+same.length+' 条）</div>'+quoteList(same) : '';
   var back=it.gone?'<a href="#/list/gone">← 已下架</a>':'<a href="#/">← 返回</a>';
   document.getElementById('app').innerHTML = '<div class="crumb">'+back+' › 商品详情</div>'+
@@ -1030,7 +1043,7 @@ function isNew24(it){
 }
 function renderNewBlock(){
   var allNew=ITEMS.filter(function(i){return isNew24(i)&&!isJunk(i);});
-  var onNew=allNew.filter(function(i){return i.s>0;}).sort(function(a,b){return a.p-b.p;});
+  var onNew=allNew.filter(inStock).sort(function(a,b){return a.p-b.p;});
   var top=onNew.slice(0,6);
   var h='<div class="blk"><div class="blkh"><h2>24h 新上架 <span class="cnt">'+allNew.length.toLocaleString()+'</span></h2><a class="more" href="#/list/new">全部 ↓</a></div><div class="newlist">';
   top.forEach(function(it){
@@ -1051,7 +1064,7 @@ function renderSourceBlock(){
   return h+'</div></div>';
 }
 function renderRelayBlock(){
-  var list=ITEMS.filter(function(i){return i.c===1&&i.s>0&&i.p>1&&!(i.f&512)&&!(i.f&1024);})
+  var list=ITEMS.filter(function(i){return i.c===1&&inStock(i)&&i.p>1&&!(i.f&512)&&!(i.f&1024);})
     .sort(function(a,b){return a.p-b.p;}).slice(0,6);
   if(!list.length) return '';
   var h='<div class="blk"><div class="blkh"><h2>API 额度 · 中转</h2><a class="more" href="#/cat/1">全部 ↓</a></div><div class="newlist">';
@@ -1108,10 +1121,10 @@ function cleanTotal(){
   var t=0; for(var k in CLEAN_KEYS) t+=cleanRemoved(k); return t;
 }
 function focusCfg(){
-  var f=(typeof DATA!=='undefined'&&DATA&&DATA.focus)?DATA.focus:null;
-  var key=(f&&f.key&&Object.prototype.hasOwnProperty.call(SKUS,f.key))?f.key:'grok';
+  var f=DATA.focus && canPick(DATA.focus.key)?DATA.focus:null;
+  var key=f?f.key:'grok';
   var ov=null; try{ov=localStorage.getItem('pr_focus');}catch(e){}
-  var custom=!!(ov&&Object.prototype.hasOwnProperty.call(SKUS,ov));
+  var custom=canPick(ov);
   if(custom) key=ov;
   return {key:key,
     note:(!custom&&f&&f.note)?f.note:'',
@@ -1123,7 +1136,7 @@ function focusTiers(k){
   var st=statsAll(skuList(k));
   if(st.min==null) return '';
   if(k==='claude'){
-    var craw=skuList(k).filter(function(i){return i.s>0;});
+    var craw=skuList(k).filter(inStock);
     var R20=/20\s*x|x\s*20|20倍|max\s*20|ultra/i, R5=/5\s*x|x\s*5|5倍|max\s*5/i;
     var t20=craw.filter(function(i){return R20.test(i.n||'');});
     var t5=craw.filter(function(i){return !R20.test(i.n||'') && R5.test(i.n||'');});
@@ -1137,7 +1150,7 @@ function focusTiers(k){
     return co+'</div>';
   }
   if(k!=='grok') return '';
-  var raw=SKUS.grok.pick(ITEMS).filter(function(i){return i.s>0;});
+  var raw=SKUS.grok.pick(ITEMS).filter(inStock);
   function tier(name,re){
     var a=raw.filter(function(i){return re.test(i.n||'');});
     if(!a.length) return '';
@@ -1174,7 +1187,7 @@ function bigCard(k,lab,nm,cls,tiersHtml,note){
     '<div style="opacity:.7;margin-top:2px">'+esc(st.minShop||'')+(st.minStock?(' · 库存 '+st.minStock):'')+'</div></div></div>'+
     '<div class="bcmeta">中位 ¥'+fmt(st.med)+' · '+st.on.toLocaleString()+' 条有货 · '+st.shops+' 家店 · 共 '+st.n.toLocaleString()+' 条</div>'+
     (tiersHtml||'');
-  if(top){
+  if(top && inStock(top.it)){
     var tn=top.it.n||'';
     h+='<div class="bcpick"><span class="bcplab">👍 最值得买</span>'+
       '<a href="'+itemHref(top.it)+'">'+esc(tn)+'</a>'+
@@ -1297,7 +1310,7 @@ var PICK_WARR=/(质保订阅|质保\s*(28|30|31|60|90|180)\s*天|质保一个月
 var PICK_ZC=/(直充|官方充值|官方代充|代充|卡充|官网充值|官方直充|官方卡充)/;
 function pickScore(it,k){
   var f=it.f,nm=it.n||'',p=it.p,s=it.s;
-  if(s<=0) return null;
+  if(!inStock(it)) return null;
   if((f&1024)||(f&512)) return null;
   if(p<=1) return null;
   if(PICK_NEG.test(nm)) return null;
@@ -1325,6 +1338,7 @@ var PICK_BAD_BRAND={
   claude:/gemini|chatgpt|openai|\bgpt\b|grok|反重力|cursor/i
 };
 function pickFor(k){
+  if(!canPick(k)) return [];
   if(PICK_CACHE[k]) return PICK_CACHE[k];
   var arr=[];
   skuList(k).forEach(function(it){
@@ -1344,6 +1358,7 @@ function pickFor(k){
 }
 function pickCard(x,rank){
   var it=x.it;
+  if(!inStock(it)) return '';
   return '<div class="pcard"><div class="prk">'+rank+'</div><div class="pbody">'+
     '<a class="pn" href="'+itemHref(it)+'">'+esc(it.n)+'</a>'+
     '<div class="ptags">'+x.tags.map(function(t){return '<span class="ptag">'+esc(t)+'</span>';}).join('')+'</div>'+
@@ -1353,8 +1368,8 @@ function pickCard(x,rank){
     '</div></div>';
 }
 function renderPick(k){
-  if(k && !Object.prototype.hasOwnProperty.call(SKUS,k)) k='';
-  var keys=k?[k]:PICK_SKUS;
+  if(k && !canPick(k)) return renderMissing(k==='gone'?'已下架商品不参与现货推荐':'没找到这个推荐分类');
+  var keys=k?[k]:PICK_SKUS, hasPicks=false;
   var h='<div class="pickhero"><h1>好货推荐</h1>'+
     '<p>从 '+counts.items.toLocaleString()+' 条里筛出「高质量 · 有保障 · 性价比高」的现货：只留有货、价格 &gt;¥1、非引流非标题党；「长期质保 / 直充 / 已接码 / 历史最低 / 低于同款中位价」加分，「资格号 / 体验 / 首登 / 质保1小时」直接剔除。</p>'+
     '<div class="rules"><span>只选有货</span><span>剔除引流 &amp; 标题党</span><span>长期质保 +25</span><span>直充 +25</span><span>已接码 +10</span><span>历史最低 +10</span><span>低于中位价最多 +25</span></div></div>';
@@ -1366,9 +1381,11 @@ function renderPick(k){
     var arr=pickFor(kk);
     var take=k?60:4;
     if(!arr.length) return;
+    hasPicks=true;
     h+='<div class="blk"><div class="blkh"><h2>'+esc(SKUS[kk].t)+' · 推荐 Top '+(k?Math.min(take,arr.length):Math.min(4,arr.length))+'</h2><a class="more" href="#/pick/'+kk+'">全部 '+arr.length+' 条 ↓</a></div>';
     h+='<div>'+arr.slice(0,take).map(function(x,i){return pickCard(x,i+1);}).join('')+'</div></div>';
   });
+  if(!hasPicks) h+='<p role="status">暂无符合条件的现货推荐</p>';
   document.getElementById('app').innerHTML=h;
   updateMeta(); renderNav('pick'); window.scrollTo(0,0);
 }
@@ -1383,12 +1400,12 @@ function shopsData(){
   ITEMS.forEach(function(it){
     var s=m[it.sh]||(m[it.sh]={sh:it.sh,n:0,on:0,sk:{}});
     s.n++;
-    if(it.s>0) s.on++;
+    if(inStock(it)) s.on++;
   });
   // 总览、店铺详情和分类页共用筛选结果。保留原始报价在店铺「全部」中。
   SK7.forEach(function(k){
     skuList(k).forEach(function(it){
-      if(it.s<=0 || !visibleInShop(it)) return;
+      if(!inStock(it) || !visibleInShop(it)) return;
       var s=m[it.sh];
       var o=s.sk[k]||(s.sk[k]={n:0,mn:it.p});
       o.n++; if(it.p<o.mn) o.mn=it.p;
@@ -1396,7 +1413,7 @@ function shopsData(){
   });
   var bestBy=Object.create(null);
   ITEMS.forEach(function(it){
-    if(it.s<=0||it.p<=1||(it.f&1024)||(it.f&512)) return;
+    if(!inStock(it)||it.p<=1||(it.f&1024)||(it.f&512)) return;
     var b=bestBy[it.n]; if(!b||it.p<b.p) bestBy[it.n]=it;
   });
   Object.keys(bestBy).forEach(function(nm){ var s=m[bestBy[nm].sh]; if(s) s.best=(s.best||0)+1; });
@@ -1574,7 +1591,7 @@ function route(){
   else if(body.indexOf('/gone/')===0){ renderItem(param,true); }
   else if(body.indexOf('/search/')===0){ renderSearch(param); }
   else if(body.indexOf('/cat/')===0){ renderCat(param); }
-  else { S.shown=30; renderSku('plus_yj'); window.scrollTo(0,0); }
+  else { renderMissing('没找到这个页面'); }
 }
 
 document.getElementById('app').addEventListener('click', function(e){
