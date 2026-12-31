@@ -372,9 +372,9 @@ function indexQuotes(items, gone){
     shops.add(it.sh);
     if(it.s > 0) on++;
   }
-  // 同一 ID 可能同时出现在两张表中，详情沿用在售记录优先的规则。
-  for(const it of gone) if(!byId.has(it.id)) byId.set(it.id, it);
-  return {byId, byName, counts:{on, shops:shops.size, items:items.length, gone:gone.length}};
+  // 同一 ID 在两份快照中可能对应不同的名称、价格和历史。
+  const goneById = new Map(gone.map(it => [it.id, it]));
+  return {byId, goneById, byName, counts:{on, shops:shops.size, items:items.length, gone:gone.length}};
 }
 function dailyPoints(series){
   return Array.isArray(series) ? series.filter(x => Array.isArray(x) &&
@@ -419,7 +419,7 @@ function statsAll(list){
 <script id="board">
 prepareQuotes(ITEMS, TL);
 prepareQuotes(GONE, TL);
-const {byId:BYID, byName:NAMEG, counts} = indexQuotes(ITEMS, GONE);
+const {byId:BYID, goneById:GONE_BYID, byName:NAMEG, counts} = indexQuotes(ITEMS, GONE);
 const snapshotLabel = BUILT || TL[TL.length-1] || '—';
 
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
@@ -584,24 +584,27 @@ function sameQuotes(i){
   const others=st.shops-Number(group.some(x=>x.sh===i.sh));
   return '<div class="same">同款 '+group.length+' 条 · 另有 '+others+' 家 ¥'+fmt(st.min)+'–'+fmt(st.max)+'</div>';
 }
-function quoteRow(i, on, pl, lo, same){
-  return '<tr data-id="'+esc(i.id)+'">'+
+function itemHref(i){
+  return (i.gone?'#/gone/':'#/item/')+encodeURIComponent(i.id);
+}
+function quoteRow(i, {on, pl, lo, same, href}){
+  return '<tr data-id="'+esc(i.id)+'" data-href="'+href+'">'+
     '<td class="st'+(on?'':' off')+'"><span class="dot'+(on?'':' off')+'"></span>'+stockLabel(i)+
     (!i.gone && i.s!=null?'<b>库存 '+i.s+'</b>':'')+(on && i.f&2048?'<i>✓ 实核</i>':'')+'</td>'+
     '<td><div class="ch"><span class="av '+pl[0]+'">'+pl[1]+'</span><span><a class="chn" href="#/shop/'+encodeURIComponent(i.sh)+'">'+esc(i.sh)+'</a><span class="chm">'+pl[1]+'</span></span></div></td>'+
-    '<td class="pn"><a class="pnn" href="#/item/'+encodeURIComponent(i.id)+'">'+esc(i.n)+'</a>'+same+'</td>'+
+    '<td class="pn"><a class="pnn" href="'+href+'">'+esc(i.n)+'</a>'+same+'</td>'+
     '<td class="prc"><b>¥'+fmt(i.p)+'</b>'+(lo<i.p?'<i>历史最低 ¥'+fmt(lo)+'</i>':'')+'</td>'+
     '<td class="tm" title="'+esc(lastLab(i))+'">'+esc(relLab(i))+'</td>'+
     '<td class="act">'+(i.l?'<a class="buy" href="'+esc(i.l)+'" target="_blank" rel="noopener">前往购买 ↗</a>':'')+'</td>'+
   '</tr>';
 }
 
-function mRow(i, on, pl, lo, same){
-  return '<div class="mcard" data-id="'+esc(i.id)+'">'+
+function mRow(i, {on, pl, lo, same, href}){
+  return '<div class="mcard" data-id="'+esc(i.id)+'" data-href="'+href+'">'+
     '<div class="mh"><span class="mst'+(on?'':' off')+'">● '+stockLabel(i)+(on?' · 库存 '+i.s:'')+(i.f&2048?' · ✓ 实核':'')+'</span><span>'+esc(relLab(i))+'</span></div>'+
     '<div class="mb"><div class="mp">¥'+fmt(i.p)+(lo<i.p?'<i>历史最低 ¥'+fmt(lo)+'</i>':'')+'</div>'+
       '<div class="ms"><span class="av '+pl[0]+'">'+pl[1]+'</span><a class="msh" href="#/shop/'+encodeURIComponent(i.sh)+'">'+esc(i.sh)+'</a></div></div>'+
-    '<div class="mn"><a href="#/item/'+encodeURIComponent(i.id)+'">'+esc(i.n)+'</a></div>'+same+
+    '<div class="mn"><a href="'+href+'">'+esc(i.n)+'</a></div>'+same+
     (i.l?'<div class="mf"><a class="buy" href="'+esc(i.l)+'" target="_blank" rel="noopener">前往购买 ↗</a></div>':'')+
   '</div>';
 }
@@ -618,9 +621,9 @@ function quoteList(list){
       cards.push(mFoldHead(entry.g));
     }else{
       const i=entry.it || entry;
-      const on=!i.gone && i.s>0, pl=plat(i.id), lo=lowOf(i), same=sameQuotes(i);
-      rows.push(quoteRow(i, on, pl, lo, same));
-      cards.push(mRow(i, on, pl, lo, same));
+      const view={on:!i.gone && i.s>0, pl:plat(i.id), lo:lowOf(i), same:sameQuotes(i), href:itemHref(i)};
+      rows.push(quoteRow(i, view));
+      cards.push(mRow(i, view));
     }
   }
   const headings = ['状态','渠道','原始商品名','价格','快照','操作'].map(h=>'<th scope="col">'+h+'</th>');
@@ -757,16 +760,18 @@ function renderMissing(message){
   renderNav('');
   window.scrollTo(0,0);
 }
-function renderItem(id){
-  var it=BYID.get(id);
-  if(!it) return renderMissing('没找到这个商品');
+function renderItem(id, goneOnly=false){
+  // 旧地址优先在列记录。明确指向下架记录的地址不能回退到同 ID 的在列商品。
+  var it=goneOnly ? GONE_BYID.get(id) : BYID.get(id) || GONE_BYID.get(id);
+  if(!it) return renderMissing(goneOnly?'没找到这条下架记录':'没找到这个商品');
   var lo=lowOf(it);
   var bs=badge(it).map(function(x){return '<span class="badge">'+esc(x)+'</span>';}).join('');
   var hist=(it.h||[]).map(function(x){ return '<tr><td>'+esc(TL[x[0]])+'</td><td style="font-weight:700">¥'+fmt(x[1])+'</td></tr>'; }).join('');
   var vs = it.p<=lo ? '<span style="color:#0f7a5a;font-weight:600">已到历史最低</span>' : ('比历史最低高 ¥'+fmt(it.p-lo));
   var same=(NAMEG.get(it.n)||[]).filter(function(x){return x.id!==it.id && x.s>0;}).sort(function(a,b){return a.p-b.p;});
   var sameTbl = same.length ? '<div class="sec2">同款其他报价（'+same.length+' 条）</div>'+quoteList(same) : '';
-  document.getElementById('app').innerHTML = '<div class="crumb"><a href="#/">← 返回</a> › 商品详情</div>'+
+  var back=it.gone?'<a href="#/list/gone">← 已下架</a>':'<a href="#/">← 返回</a>';
+  document.getElementById('app').innerHTML = '<div class="crumb">'+back+' › 商品详情</div>'+
     '<div class="detail">'+
       '<h1>'+esc(it.n)+'</h1>'+
       '<div>'+bs+'</div>'+
@@ -1006,7 +1011,7 @@ function moversData(){
 }
 function mvHtml(o){
   var nm=o.it.n||'';
-  return '<a class="mv" href="#/item/'+encodeURIComponent(o.it.id)+'">'+
+  return '<a class="mv" href="'+itemHref(o.it)+'">'+
     '<span class="mvn">'+esc(nm)+'</span>'+
     '<span class="mvp">¥'+fmt(o.old)+' → <b>¥'+fmt(o.now)+'</b></span>'+
     '<span class="mvpct '+(o.d<0?'dn':'up')+'">'+(o.d<0?'↓':'↑')+Math.abs(o.pct).toFixed(0)+'%</span></a>';
@@ -1030,7 +1035,7 @@ function renderNewBlock(){
   var h='<div class="blk"><div class="blkh"><h2>24h 新上架 <span class="cnt">'+allNew.length.toLocaleString()+'</span></h2><a class="more" href="#/list/new">全部 ↓</a></div><div class="newlist">';
   top.forEach(function(it){
     var nm=it.n||'';
-    h+='<a class="nw" href="#/item/'+encodeURIComponent(it.id)+'"><span class="nwn">'+esc(nm)+'</span><span class="nwp">¥'+fmt(it.p)+'</span></a>';
+    h+='<a class="nw" href="'+itemHref(it)+'"><span class="nwn">'+esc(nm)+'</span><span class="nwp">¥'+fmt(it.p)+'</span></a>';
   });
   h+='</div><div class="statline">在售 '+counts.on.toLocaleString()+' 件 · '+counts.shops+' 家店 · 24h 下架 '+counts.gone.toLocaleString()+' 条（<a href="#/list/gone">看下架</a>）</div></div>';
   return h;
@@ -1052,7 +1057,7 @@ function renderRelayBlock(){
   var h='<div class="blk"><div class="blkh"><h2>API 额度 · 中转</h2><a class="more" href="#/cat/1">全部 ↓</a></div><div class="newlist">';
   list.forEach(function(it){
     var nm=it.n||'';
-    h+='<a class="nw" href="#/item/'+encodeURIComponent(it.id)+'"><span class="nwn">'+esc(nm)+'</span><span class="nwp">¥'+fmt(it.p)+'</span></a>';
+    h+='<a class="nw" href="'+itemHref(it)+'"><span class="nwn">'+esc(nm)+'</span><span class="nwp">¥'+fmt(it.p)+'</span></a>';
   });
   return h+'</div></div>';
 }
@@ -1172,7 +1177,7 @@ function bigCard(k,lab,nm,cls,tiersHtml,note){
   if(top){
     var tn=top.it.n||'';
     h+='<div class="bcpick"><span class="bcplab">👍 最值得买</span>'+
-      '<a href="#/item/'+encodeURIComponent(top.it.id)+'">'+esc(tn)+'</a>'+
+      '<a href="'+itemHref(top.it)+'">'+esc(tn)+'</a>'+
       '<b>¥'+fmt(top.it.p)+'</b>'+
       top.tags.slice(0,3).map(function(t){return '<span class="ptag">'+esc(t)+'</span>';}).join('')+'</div>';
   }
@@ -1340,7 +1345,7 @@ function pickFor(k){
 function pickCard(x,rank){
   var it=x.it;
   return '<div class="pcard"><div class="prk">'+rank+'</div><div class="pbody">'+
-    '<a class="pn" href="#/item/'+encodeURIComponent(it.id)+'">'+esc(it.n)+'</a>'+
+    '<a class="pn" href="'+itemHref(it)+'">'+esc(it.n)+'</a>'+
     '<div class="ptags">'+x.tags.map(function(t){return '<span class="ptag">'+esc(t)+'</span>';}).join('')+'</div>'+
     '<div class="pmeta">'+esc(it.sh)+' · 库存 '+it.s+'</div></div>'+
     '<div class="pright"><div class="pp">¥'+fmt(it.p)+'</div>'+
@@ -1552,7 +1557,13 @@ function route(){
   try { param=decodeURIComponent(body.slice(body.indexOf('/',1)+1)); }
   catch(e){ return renderMissing('链接格式有误'); }
   if(body===''||body==='/'){ renderHome(); return; }
-  if(body.indexOf('/list/')===0){ S.shown=30; renderSku(param); window.scrollTo(0,0); }
+  if(body.indexOf('/list/')===0){
+    const saved=history.state && history.state.sku===param ? history.state : null;
+    S.shown=saved?saved.shown:30;
+    if(saved) Object.assign(S.fold,saved.fold);
+    renderSku(param);
+    window.scrollTo(0,saved?saved.y:0);
+  }
   else if(body==='/pick'){ renderPick(''); }
   else if(body.indexOf('/pick/')===0){ renderPick(param); }
   else if(body==='/shops'){ renderShops(); }
@@ -1560,12 +1571,17 @@ function route(){
   else if(body==='/changes'){ renderChanges(); }
   else if(body==='/guide'){ renderGuide(); }
   else if(body.indexOf('/item/')===0){ renderItem(param); }
+  else if(body.indexOf('/gone/')===0){ renderItem(param,true); }
   else if(body.indexOf('/search/')===0){ renderSearch(param); }
   else if(body.indexOf('/cat/')===0){ renderCat(param); }
   else { S.shown=30; renderSku('plus_yj'); window.scrollTo(0,0); }
 }
 
 document.getElementById('app').addEventListener('click', function(e){
+  // 链接、键盘回车和整行点击离开列表前，给当前历史条目保留已加载的报价。
+  if(location.hash.startsWith('#/list/') && e.target.closest('[data-id]')){
+    history.replaceState({sku:S.sku, shown:S.shown, fold:S.fold, y:window.scrollY},'');
+  }
   if(e.target.closest('a')) return;
   var dh=e.target.closest('[data-href]'); if(dh){ location.hash=dh.getAttribute('data-href'); return; }
   var fb=e.target.closest('[data-focus]'); if(fb){ var fv=fb.getAttribute('data-focus'); try{ if(fv) localStorage.setItem('pr_focus',fv); else localStorage.removeItem('pr_focus'); }catch(err){} if(location.hash===''||location.hash==='#/'){ renderHome(); window.scrollTo(0,0); } else { location.hash='#/'; } return; }
@@ -1576,8 +1592,6 @@ document.getElementById('app').addEventListener('click', function(e){
   if(fb){ var fk=fb.getAttribute('data-fold'); if(S.fold[fk]) delete S.fold[fk]; else S.fold[fk]=1; renderSku(S.sku); return; }
   var more=e.target.closest('[data-more]');
   if(more){ S.shown+=30; renderSku(S.sku); return; }
-  var tr=e.target.closest('[data-id]');
-  if(tr){ location.hash='#/item/'+encodeURIComponent(tr.getAttribute('data-id')); }
 });
 document.getElementById('q').addEventListener('keydown', function(e){
   if(e.key==='Enter'){ var v=e.target.value.trim(); if(v) location.hash='#/search/'+encodeURIComponent(v); }

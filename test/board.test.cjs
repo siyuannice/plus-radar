@@ -26,6 +26,7 @@ function board(snapshot, hash = '#/') {
   const elements = {};
   const context = vm.createContext({
     snapshot, location:{protocol:'file:', hash},
+    history:{state:null},
     window:{addEventListener(){}, scrollTo(){}},
     document:{getElementById(id) {
       return elements[id] ||= {addEventListener(){}, querySelector(){return null;}};
@@ -34,8 +35,9 @@ function board(snapshot, hash = '#/') {
   for (const script of code) script.runInContext(context);
   return {
     read: expr => vm.runInContext(expr, context),
-    visit(route) {
+    visit(route, state=null) {
       context.location.hash = route;
+      context.history.state = state;
       context.route();
       return elements.app.innerHTML;
     }
@@ -79,6 +81,18 @@ test('快照、版本、历史点和页面统计一致', t => {
   assert.ok(site.read('ITEMS.every((it,i)=>it.p===DATA.items[i][2] && it.l===DATA.items[i][5])'));
   assert.ok(site.read('GONE.every((it,i)=>it.p===DATA.gone[i][2] && it.l===DATA.gone[i][5])'));
   assert.ok(site.read('ITEMS.every(it=>BYID.get(it.id)===it)'));
+  assert.ok(site.read('GONE.every(it=>GONE_BYID.get(it.id)===it)'));
+  // 用真实快照逐条核对详情，避免只校验索引而遗漏路由选错来源。
+  const fmt = site.read('fmt'), esc = site.read('esc');
+  for (const it of site.read('GONE')) {
+    const detail = site.visit('#/gone/' + encodeURIComponent(it.id));
+    assert.ok(detail.includes('<h1>'+esc(it.n)+'</h1>'));
+    assert.ok(detail.includes('已下架 · 下架前库存 <b>'+(it.s ?? '未知')+'</b>'));
+    assert.ok(detail.includes('<div class="dp">¥'+fmt(it.p)+'</div>'));
+    const history = detail.match(/class="hist".*?<tbody>(.*?)<\/tbody>/s)?.[1] || '';
+    const expected = it.h.map(([t,p])=>esc(data.tl[t])+'¥'+fmt(p)).join('');
+    assert.ok(history.replace(/<[^>]+>/g,'')===expected, '下架历史记录与快照不一致');
+  }
   assert.equal(site.read('statsAll(GONE).on'), 0);
   assert.equal(site.read('shopsData().length'), metrics.shops);
   for (const key of ['plus_yj','grok']) {
@@ -119,6 +133,50 @@ test('空快照、缺失详情和无法解码的链接不会保留上页内容',
   assert.match(site.visit('#/search/test'), /没有找到相关商品/);
   assert.doesNotMatch(site.visit('#/'), /NaN|undefined|Infinity/);
   assert.equal(site.read('statsAll([]).min'), null);
+});
+
+test('同一 ID 的下架详情与在列详情分别保留名称、价格、库存和历史', () => {
+  const id = '重叠 /?#%';
+  const row = (id,name,p,s,h) => [id,name,p,s,'样本店','',0,0,h];
+  const site = board({
+    items:[row(id,'在列记录',8,2,[[1,8]]),row('current','仅在列',6,1,[])],
+    gone:[row(id,'下架记录',5,4,[[0,7],[1,5]]),row('old','仅下架',9,0,[])],
+    tl:['第一天','第二天'], cats:[]
+  });
+  const archived = '#/gone/'+encodeURIComponent(id);
+  const current = '#/item/'+encodeURIComponent(id);
+  const list = site.visit('#/list/gone');
+  // 桌面表格和移动卡片都要给整行与原生链接相同的来源。
+  assert.equal(list.split('data-href="'+archived+'"').length-1, 2);
+  assert.equal(list.split(' href="'+archived+'"').length-1, 2);
+  assert.ok(!list.includes(current));
+  const gone = site.visit(archived);
+  assert.match(gone, /<h1>下架记录<\/h1>/);
+  assert.match(gone, /class="dp">¥5</);
+  assert.match(gone, /已下架 · 下架前库存 <b>4</);
+  assert.match(gone, /<td>第一天<\/td>.*¥7<.*<td>第二天<\/td>.*¥5</);
+  const live = site.visit(current);
+  assert.match(live, /<h1>在列记录<\/h1>/);
+  assert.match(live, /class="dp">¥8</);
+  assert.match(live, /库存 <b>2</);
+  assert.doesNotMatch(live, /下架前库存|第一天/);
+  assert.equal(site.visit(archived), gone);
+  assert.ok(site.visit('#/list/all').includes(' href="'+current+'"'));
+  assert.equal(site.visit('#/gone/old'), site.visit('#/item/old'));
+  assert.match(site.visit('#/item/current'), /仅在列/);
+  assert.match(site.visit('#/gone/current'), /没找到这条下架记录/);
+  assert.match(site.visit('#/gone/'), /没找到这条下架记录/);
+  assert.match(site.visit('#/gone/%'), /链接格式有误/);
+});
+
+test('后退到已加载的下架列表仍能找到第二页记录', () => {
+  const gone = Array.from({length:45}, (_,i)=>['id'+i,'示例',i+2,1,'店铺','',0,0,[]]);
+  const site = board({items:[],gone,tl:[],cats:[]});
+  const list = '#/list/gone';
+  assert.ok(!site.visit(list).includes('#/gone/id40'));
+  assert.match(site.visit('#/gone/id40'), /下架前库存/);
+  assert.ok(site.visit(list,{sku:'gone',shown:60,fold:{},y:0}).includes('#/gone/id40'));
+  assert.ok(!site.visit(list,{sku:'all',shown:60,fold:{},y:0}).includes('#/gone/id40'));
 });
 
 test('店铺总览和详情使用同一组分类报价，全部列表仍保留原始记录', () => {
